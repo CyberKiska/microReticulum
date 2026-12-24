@@ -590,6 +590,29 @@ void test_incoming_announce_stress() {
 	printf("test_incoming_announce_stress: END\n");
 }
 
+// When a destination announces again before its last announce was rebroadcast,
+// the newer announce is the one to pass on.
+void test_newer_announce_replaces_pending() {
+	initRNS();
+
+	RNS::Destination remote_dest(RNS::Identity(), RNS::Type::Destination::IN,
+		RNS::Type::Destination::SINGLE, "test", "newer");
+	RNS::Transport::deregister_destination(remote_dest);
+
+	RNS::Packet older = remote_dest.announce(RNS::Bytes("older"), false, {RNS::Type::NONE}, {}, false);
+	older.pack();
+	RNS::Utilities::OS::sleep(1.1);	// announces are ordered by the second
+	RNS::Packet newer = remote_dest.announce(RNS::Bytes("newer"), false, {RNS::Type::NONE}, {}, false);
+	newer.pack();
+
+	in_interface.handle_incoming(older.raw());
+	in_interface.handle_incoming(newer.raw());
+
+	const auto& pending = RNS::Transport::announce_table();
+	TEST_ASSERT_EQUAL_UINT32(1, pending.count(remote_dest.hash()));
+	TEST_ASSERT_TRUE(pending.at(remote_dest.hash())._packet.data() == newer.data());
+}
+
 
 // ============================================================================
 // PacketReceipt std::function handler (capture-bearing) — Commit 1
@@ -824,6 +847,7 @@ int runUnityTests(void) {
 	RUN_TEST(test_stale_queued_announces_are_dropped);
 	RUN_TEST(test_announce_queue_drains_without_a_bitrate);
 	//RUN_TEST(test_incoming_announce_stress);
+	RUN_TEST(test_newer_announce_replaces_pending);
 
 #if RNS_NEIGHBOR_PROBING
 	RUN_TEST(test_receipt_timeout_handler_capture);

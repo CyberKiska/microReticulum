@@ -2501,6 +2501,8 @@ TRACEF("path_announce_emitted=%lu", path_announce_emitted);
 									block_rebroadcasts,
 									attached_interface
 								);
+								// Replace an older announce that is still pending, insert alone would keep it
+								_announce_table.erase(packet.destination_hash());
 								// CBA ACCUMULATES
 								_announce_table.insert({packet.destination_hash(), announce_entry});
 								// CBA IMMEDIATE CULL
@@ -2532,6 +2534,8 @@ TRACEF("path_announce_emitted=%lu", path_announce_emitted);
 									block_rebroadcasts,
 									attached_interface
 								);
+								// Replace an older announce that is still pending, insert alone would keep it
+								_announce_table.erase(packet.destination_hash());
 								// CBA ACCUMULATES
 								_announce_table.insert({packet.destination_hash(), announce_entry});
 								// CBA IMMEDIATE CULL
