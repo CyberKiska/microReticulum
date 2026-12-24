@@ -113,6 +113,7 @@ using namespace RNS::Persistence;
 #if RNS_NEIGHBOR_PROBING
 // DIVERGENCE: in-memory neighbor stats for passive liveness inference.
 /*static*/ Transport::NeighborStatsTable Transport::_neighbor_stats;
+/*static*/ std::set<Bytes> Transport::_neighbors_to_probe;
 #endif
 /*static*/ std::map<Bytes, Transport::LinkEntry> Transport::_link_table;
 /*static*/ Transport::AnnounceTable Transport::_held_announces;
@@ -851,7 +852,7 @@ TRACEF("path_request_throttle=%u", path_request_throttle);
 								// DIVERGENCE: The next-hop is suspicious if proofs fail, so schedule a probe
 								// CBA TODO: Make a failed proof just another data point that heuristics use to decide if/when to probe
 								INFOF("Neighbor probe: classifying %s as suspicious due to link failure", link_entry._next_hop.toHex().c_str());
-								_dispatch_neighbor_probe(link_entry._next_hop);
+								_neighbors_to_probe.insert(link_entry._next_hop);
 #endif
 
 TRACEF("path_request_conditions=%u", path_request_conditions);
@@ -1080,6 +1081,20 @@ TRACEF("path_request_conditions=%u", path_request_conditions);
 			link.tick_resources();
 		}
 	}
+
+#if RNS_NEIGHBOR_PROBING
+	// Probe outside the jobs section too, for the same reason
+	std::set<Bytes> neighbors_to_probe;
+	neighbors_to_probe.swap(_neighbors_to_probe);
+	for (const Bytes& neighbor_hash : neighbors_to_probe) {
+		try {
+			_dispatch_neighbor_probe(neighbor_hash);
+		}
+		catch (const std::exception& e) {
+			ERRORF("jobs: failed to probe neighbor %s: %s", neighbor_hash.toHex().c_str(), e.what());
+		}
+	}
+#endif
 
 	// CBA send announce retransmission packets
 	for (auto& packet : outgoing) {
@@ -5832,10 +5847,8 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 	       next_hop.toHex().c_str(), it->second.proofs_received, it->second.packets_forwarded);
 }
 
-// DIVERGENCE: per-jobs-tick scan of neighbor stats. Builds a snapshot
-// list of probe candidates to avoid any risk of iterator invalidation
-// if a probe dispatch (and its synchronous side-effects) touches the
-// stats map.
+// DIVERGENCE: per-jobs-tick scan of neighbor stats. Only collects the
+// probe candidates, jobs() dispatches the probes when it is done.
 /*static*/ void Transport::_scan_neighbor_stats() {
 	if (_neighbor_stats.empty()) return;
 
@@ -5845,7 +5858,6 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 	// recent forwarded packet still indicates a healthy neighbor.
 	constexpr double GRACE = 5.0;
 
-	std::vector<Bytes> to_probe;
 	for (auto& kv : _neighbor_stats) {
 		const Bytes& neighbor_hash = kv.first;
 		NeighborStat& stat = kv.second;
@@ -5905,11 +5917,7 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 		      stat.packets_forwarded,
 		      stat.proofs_received,
 		      now - stat.last_packet_at);
-		to_probe.push_back(neighbor_hash);
-	}
-
-	for (const Bytes& neighbor_hash : to_probe) {
-		_dispatch_neighbor_probe(neighbor_hash);
+		_neighbors_to_probe.insert(neighbor_hash);
 	}
 }
 
@@ -5955,8 +5963,13 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 	                       "probe");
 	Bytes payload = Cryptography::random(Type::Transport::NEIGHBOR_PROBE_PAYLOAD_SIZE);
 	Packet probe(probe_dest, payload);
-	probe.send();
-	PacketReceipt receipt = probe.receipt();
+	_neighbor_stats[neighbor_hash].last_probe_at = OS::time();	// also when it cannot be sent, to not retry on every tick
+	PacketReceipt receipt = probe.receipt_send();
+	if (!receipt) {
+		++_probes_skipped;
+		DEBUGF("Neighbor probe: skipping %s — no interface could send the probe", neighbor_hash.toHex().c_str());
+		return false;
+	}
 	receipt.set_timeout(Type::Transport::NEIGHBOR_PROBE_TIMEOUT);
 
 	// Capture neighbor_hash by value so the outcome handlers know which
@@ -5972,7 +5985,6 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 	auto& stat = _neighbor_stats[neighbor_hash];
 	stat.probe_pending = true;
 	stat.pending_probe_hash = receipt.truncated_hash();
-	stat.last_probe_at = OS::time();
 
 	++_probes_sent;
 	INFOF("Neighbor probe: sent symmetry probe to %s (probe dest %s, %u-byte payload, timeout %us)",

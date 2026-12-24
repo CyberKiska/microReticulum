@@ -462,7 +462,8 @@ namespace RNS {
 		// DIVERGENCE: per-neighbor stats and probe helpers for passive
 		// liveness inference. _record_* hooks update counters from
 		// existing transport paths; _scan_neighbor_stats runs from
-		// jobs(); _dispatch_neighbor_probe sends a probe to a neighbor's
+		// jobs() and picks the neighbors to probe; _dispatch_neighbor_probe
+		// is called at the end of jobs() and sends a probe to a neighbor's
 		// built-in probe destination; the *_probe_delivered/timed_out
 		// helpers are invoked by the receipt's std::function handlers.
 		static void _record_neighbor_packet(const Bytes& next_hop);
@@ -596,6 +597,7 @@ namespace RNS {
 		// DIVERGENCE: per-direct-neighbor counters for passive liveness
 		// inference. In-memory only; ephemeral state, not microStore-backed.
 		static NeighborStatsTable _neighbor_stats;
+		static std::set<Bytes> _neighbors_to_probe;	// Collected by jobs(), probed when it is done
 #endif
 		static LinkTable _link_table;			// A lookup table containing hops for links
 		static AnnounceTable _held_announces;	// A table containing temporarily held announce-table entries

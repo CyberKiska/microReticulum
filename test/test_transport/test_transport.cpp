@@ -622,6 +622,39 @@ void test_receipt_timeout_handler_capture() {
 	TEST_ASSERT_TRUE_MESSAGE(timeout_fired,
 		"Captured-state timeout handler should have fired after timeout");
 }
+
+// A neighbor that proves nothing of what it was sent is probed from jobs().
+// The probe goes through outbound(), which waits for jobs() to finish: if the
+// probe is sent any earlier, this test never returns.
+void test_jobs_probe_silent_neighbor() {
+	initRNS();
+
+	RNS::Identity remote_id;
+	RNS::Destination remote_dest(remote_id, RNS::Type::Destination::IN,
+		RNS::Type::Destination::SINGLE, "test", "neighbor");
+	RNS::Packet announce = remote_dest.announce({}, false, {RNS::Type::NONE}, {}, false);
+	announce.pack();
+	RNS::Transport::deregister_destination(remote_dest);
+	in_interface.handle_incoming(announce.raw());
+
+	RNS::Destination out_dest(remote_id, RNS::Type::Destination::OUT,
+		RNS::Type::Destination::SINGLE, "test", "neighbor");
+	for (int i = 0; i < RNS::Type::Transport::NEIGHBOR_SUSPICION_MIN_PKTS; i++) {
+		RNS::Packet(out_dest, RNS::Bytes("Expects no proof")).send();
+	}
+	const auto& stats = RNS::Transport::neighbor_stats();
+	TEST_ASSERT_EQUAL_UINT32(1, stats.count(remote_dest.hash()));
+
+	const bool allow_probes = RNS::Reticulum::probe_destination_enabled();
+	RNS::Reticulum::probe_destination_enabled(true);
+	const uint32_t probes_sent = RNS::Transport::probes_sent();
+	RNS::Transport::jobs();
+	RNS::Transport::jobs();
+	RNS::Reticulum::probe_destination_enabled(allow_probes);
+
+	TEST_ASSERT_EQUAL_UINT32(probes_sent + 1, RNS::Transport::probes_sent());
+	TEST_ASSERT_TRUE(stats.at(remote_dest.hash()).probe_pending);
+}
 #endif
 
 // ============================================================================
@@ -827,6 +860,7 @@ int runUnityTests(void) {
 
 #if RNS_NEIGHBOR_PROBING
 	RUN_TEST(test_receipt_timeout_handler_capture);
+	RUN_TEST(test_jobs_probe_silent_neighbor);
 #endif
 
 	return UNITY_END();
