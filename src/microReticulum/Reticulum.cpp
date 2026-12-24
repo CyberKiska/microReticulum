@@ -202,9 +202,12 @@ void Reticulum::start() {
 
 #ifdef ARDUINO
 	readTimeOffset();
-	// Guarantee monotonically increasing clock on reboot by immediately advancing offset by one and writing back again
-	OS::setTimeOffset(OS::getTimeOffset() + 1);
-	writeTimeOffset();
+	// Guarantee monotonically increasing clock on reboot by immediately advancing offset by more than the time
+	// the clock may have run since it was last written, and writing back again. The second interval covers
+	// housekeeping that runs late and writes that had to be repeated.
+	OS::setTimeOffset(OS::getTimeOffset() + 2 * TIME_PERSIST_INTERVAL * 1000);
+	// A failed write is repeated at the first housekeeping run
+	_object->_last_time_persist = writeTimeOffset() ? OS::time() : 0.0;
 #endif
 
 #ifdef RNS_USE_PROVISIONING
@@ -219,7 +222,6 @@ void Reticulum::start() {
 	_object->_last_data_persist = OS::time();
 	_object->_last_cache_clean = OS::time();
 	_object->_jobs_last_run = OS::time();
-	_object->_last_time_persist = OS::time();
 }
 
 void Reticulum::loop() {
@@ -295,9 +297,11 @@ void Reticulum::jobs() {
 	}
 
 #ifdef ARDUINO
-	if (now > _object->_last_time_persist + 600) {
-		writeTimeOffset();
-		_object->_last_time_persist = Utilities::OS::time();
+	if (now > _object->_last_time_persist + TIME_PERSIST_INTERVAL) {
+		// A failed write is repeated at the next housekeeping run
+		if (writeTimeOffset()) {
+			_object->_last_time_persist = Utilities::OS::time();
+		}
 	}
 #endif
 
@@ -530,8 +534,8 @@ void Reticulum::get_packet_q(const Bytes& packet_hash) const {
 			Bytes buf;
 			if (OS::read_file(time_offset_path, buf) == 8) {
 				uint64_t offset = *(uint64_t*)buf.data();
-				// CBA Set a reasonable limit of persisted time
-				if (offset > 4294967295) {
+				// CBA Set a reasonable limit of persisted time (2^42 ms is 139 years)
+				if (offset >> 42) {
 					WARNINGF("Discarding potentially corrupt time offset of %llu read from file", offset);
 					return false;
 				}
@@ -566,8 +570,7 @@ void Reticulum::get_packet_q(const Bytes& packet_hash) const {
 			time_offset_path
 		);
 		Bytes buf((uint8_t*)&offset, sizeof(offset));
-		OS::write_file(time_offset_path, buf);
-		return true;
+		return OS::write_file(time_offset_path, buf) == buf.size();
 	}
 	catch (const std::exception& e) {
 		ERRORF("Failed to write time offset, the contained exception was: %s", e.what());

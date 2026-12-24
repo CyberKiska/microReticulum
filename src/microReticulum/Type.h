@@ -209,6 +209,7 @@ namespace RNS { namespace Type {
 		// CBA TEST
 		static const uint16_t PERSIST_INTERVAL = 60*60;
 		static const uint16_t GRACIOUS_PERSIST_INTERVAL = 60*5;
+		static const uint16_t TIME_PERSIST_INTERVAL = 60*10;	// How often the time offset is written on MCUs without a real-time clock
 
 		static const uint8_t DESTINATION_LENGTH = TRUNCATED_HASHLENGTH/8;	// In bytes
 
