@@ -598,6 +598,7 @@ namespace RNS {
 		// inference. In-memory only; ephemeral state, not microStore-backed.
 		static NeighborStatsTable _neighbor_stats;
 		static std::set<Bytes> _neighbors_to_probe;	// Collected by jobs(), probed when it is done
+		static NeighborStat* _pending_probe(const PacketReceipt& receipt, const Bytes& neighbor_hash);
 #endif
 		static LinkTable _link_table;			// A lookup table containing hops for links
 		static AnnounceTable _held_announces;	// A table containing temporarily held announce-table entries

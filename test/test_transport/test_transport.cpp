@@ -648,12 +648,99 @@ void test_jobs_probe_silent_neighbor() {
 	const bool allow_probes = RNS::Reticulum::probe_destination_enabled();
 	RNS::Reticulum::probe_destination_enabled(true);
 	const uint32_t probes_sent = RNS::Transport::probes_sent();
+
+	// Probing can be switched off after the neighbor was picked
+	RNS::Transport::_scan_neighbor_stats();
+	RNS::Reticulum::neighbor_probing_enabled(false);
+	RNS::Transport::jobs();
+	RNS::Reticulum::neighbor_probing_enabled(true);
+	TEST_ASSERT_EQUAL_UINT32(probes_sent, RNS::Transport::probes_sent());
+
 	RNS::Transport::jobs();
 	RNS::Transport::jobs();
 	RNS::Reticulum::probe_destination_enabled(allow_probes);
 
 	TEST_ASSERT_EQUAL_UINT32(probes_sent + 1, RNS::Transport::probes_sent());
 	TEST_ASSERT_TRUE(stats.at(remote_dest.hash()).probe_pending);
+
+	// A failed link asks for a probe too, but one at a time is enough
+	TEST_ASSERT_FALSE(RNS::Transport::_dispatch_neighbor_probe(remote_dest.hash()));
+	TEST_ASSERT_EQUAL_UINT32(probes_sent + 1, RNS::Transport::probes_sent());
+
+	// The outcome of an outdated probe does not count
+	const uint32_t probes_failed = RNS::Transport::probes_failed();
+	RNS::Transport::_neighbor_probe_timed_out(RNS::PacketReceipt(), remote_dest.hash());
+	TEST_ASSERT_TRUE(stats.at(remote_dest.hash()).probe_pending);
+	TEST_ASSERT_EQUAL_UINT32(probes_failed, RNS::Transport::probes_failed());
+}
+
+static void learn_path(RNS::Destination& destination) {
+	RNS::Packet announce = destination.announce({}, false, {RNS::Type::NONE}, {}, false);
+	announce.pack();
+	RNS::Transport::deregister_destination(destination);
+	in_interface.handle_incoming(announce.raw());
+	TEST_ASSERT_TRUE(RNS::Transport::has_path(destination.hash()));
+}
+
+// The path store drops the oldest path by itself when it is full
+static void evict_path(const RNS::Bytes& destination_hash) {
+	const uint16_t path_maxsize = RNS::Transport::path_table_maxsize();
+	RNS::Transport::path_table_maxsize(2);
+	RNS::Utilities::OS::sleep(1.1);	// The store compares whole seconds
+	for (int i = 0; i < 2; i++) {
+		RNS::Destination newer_dest(RNS::Identity(), RNS::Type::Destination::IN,
+			RNS::Type::Destination::SINGLE, "test", "newer");
+		learn_path(newer_dest);
+	}
+	RNS::Transport::path_table_maxsize(path_maxsize);
+}
+
+// The outcome of a probe that was sent over a lost path does not count for the path learned after it
+static void check_outdated_probe(void (*lose_path)(const RNS::Bytes&)) {
+	initRNS();
+
+	RNS::Destination remote_dest(RNS::Identity(), RNS::Type::Destination::IN,
+		RNS::Type::Destination::SINGLE, "test", "relearned");
+	const RNS::Bytes neighbor = remote_dest.hash();
+
+	learn_path(remote_dest);
+	TEST_ASSERT_TRUE(RNS::Transport::_dispatch_neighbor_probe(neighbor));
+	const RNS::PacketReceipt outdated = RNS::Transport::receipts().back();
+	lose_path(neighbor);
+	TEST_ASSERT_FALSE(RNS::Transport::has_path(neighbor));
+	learn_path(remote_dest);
+
+	const uint32_t probes_failed = RNS::Transport::probes_failed();
+	RNS::Transport::_neighbor_probe_timed_out(outdated, neighbor);
+	TEST_ASSERT_FALSE(RNS::Transport::path_is_unresponsive(neighbor));
+	TEST_ASSERT_EQUAL_UINT32(probes_failed, RNS::Transport::probes_failed());
+
+	// The same while the next probe is on its way
+	TEST_ASSERT_TRUE(RNS::Transport::_dispatch_neighbor_probe(neighbor));
+	TEST_ASSERT_TRUE(RNS::Transport::mark_path_unresponsive(neighbor));
+	RNS::Transport::_neighbor_probe_delivered(outdated, neighbor);
+	TEST_ASSERT_TRUE(RNS::Transport::path_is_unresponsive(neighbor));
+	TEST_ASSERT_TRUE(RNS::Transport::neighbor_stats().at(neighbor).probe_pending);
+}
+
+void test_outdated_probe_after_removed_path() {
+	check_outdated_probe([](const RNS::Bytes& neighbor) { RNS::Transport::remove_path(neighbor); });
+}
+
+void test_outdated_probe_after_expired_path() {
+	check_outdated_probe([](const RNS::Bytes& neighbor) { RNS::Transport::expire_path(neighbor); });
+}
+
+void test_outdated_probe_after_blackholed_path() {
+	check_outdated_probe([](const RNS::Bytes& neighbor) {
+		const RNS::Bytes identity_hash = RNS::Identity::recall(neighbor).hash();
+		RNS::Transport::blackhole_identity(identity_hash, 0.0, "test");
+		RNS::Transport::unblackhole_identity(identity_hash);
+	});
+}
+
+void test_outdated_probe_after_evicted_path() {
+	check_outdated_probe(evict_path);
 }
 #endif
 
@@ -861,6 +948,10 @@ int runUnityTests(void) {
 #if RNS_NEIGHBOR_PROBING
 	RUN_TEST(test_receipt_timeout_handler_capture);
 	RUN_TEST(test_jobs_probe_silent_neighbor);
+	RUN_TEST(test_outdated_probe_after_removed_path);
+	RUN_TEST(test_outdated_probe_after_expired_path);
+	RUN_TEST(test_outdated_probe_after_blackholed_path);
+	RUN_TEST(test_outdated_probe_after_evicted_path);
 #endif
 
 	return UNITY_END();

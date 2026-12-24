@@ -2694,6 +2694,11 @@ TRACEF("path_announce_emitted=%lu", path_announce_emitted);
 								mark_path_unknown_state(packet.destination_hash());
 								if (path_found) ++_paths_updated;
 								else ++_paths_added;
+#if RNS_NEIGHBOR_PROBING
+								// DIVERGENCE: stats that are left from a path that was lost, however that
+								// happened (the path store also drops records by itself), do not apply to this one
+								if (!path_found) _neighbor_stats.erase(packet.destination_hash());
+#endif
 							}
 							else {
 								ERRORF("Failed to add destination %s to path table!", packet.destination_hash().toHex().c_str());
@@ -5904,8 +5909,8 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 			TRACEF("Neighbor probe: skip %s — probe already pending", neighbor_hash.toHex().c_str());
 			continue;
 		}
-		// per-neighbor probe rate limit
-		if ((now - stat.last_probe_at) < Type::Transport::NEIGHBOR_PROBE_RATELIMIT) {
+		// per-neighbor probe rate limit (0 is never probed, the clock of an MCU can be younger than the limit)
+		if (stat.last_probe_at > 0 && (now - stat.last_probe_at) < Type::Transport::NEIGHBOR_PROBE_RATELIMIT) {
 			TRACEF("Neighbor probe: skip %s — rate-limited (%.0fs since last probe)",
 			       neighbor_hash.toHex().c_str(),
 			       now - stat.last_probe_at);
@@ -5926,7 +5931,15 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 // with probe_destination_enabled() — we just send a Packet and listen
 // for its proof via std::function handlers that capture neighbor_hash.
 /*static*/ bool Transport::_dispatch_neighbor_probe(const Bytes& neighbor_hash) {
+	if (!Reticulum::neighbor_probing_enabled()) return false;
 	TRACEF("Probing neighbor %s", neighbor_hash.toHex().c_str());
+	// The scan checks this too, but a failed link asks for a probe at any time
+	auto known = _neighbor_stats.find(neighbor_hash);
+	if (known != _neighbor_stats.end() && (known->second.probe_pending || (known->second.last_probe_at > 0
+		&& (OS::time() - known->second.last_probe_at) < Type::Transport::NEIGHBOR_PROBE_RATELIMIT))) {
+		TRACEF("Neighbor probe: skipping %s — probed recently", neighbor_hash.toHex().c_str());
+		return false;
+	}
 	Identity neighbor_identity = Identity::recall(neighbor_hash);
 	if (!neighbor_identity) {
 		++_probes_skipped;
@@ -6062,18 +6075,27 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 	        neighbor_hash.toHex().c_str(), demoted, marked);
 }
 
+// DIVERGENCE: the stats entry that waits for this probe. There is none, or one
+// for a newer probe, once the path to the neighbor was lost and learned again.
+// The outcome of the old probe must not change the new path.
+/*static*/ Transport::NeighborStat* Transport::_pending_probe(const PacketReceipt& receipt, const Bytes& neighbor_hash) {
+	auto it = _neighbor_stats.find(neighbor_hash);
+	if (it == _neighbor_stats.end() || !it->second.probe_pending
+		|| it->second.pending_probe_hash != receipt.truncated_hash()) return nullptr;
+	return &it->second;
+}
+
 // DIVERGENCE: probe-delivered outcome — neighbor confirmed reciprocally
 // reachable. Reset the suspicion window and mark every path going
 // through this neighbor as responsive so any prior demotion is undone.
-/*static*/ void Transport::_neighbor_probe_delivered(const PacketReceipt& /*receipt*/, const Bytes& neighbor_hash) {
+/*static*/ void Transport::_neighbor_probe_delivered(const PacketReceipt& receipt, const Bytes& neighbor_hash) {
 	TRACEF("Neighbor probe to %s succeeded", neighbor_hash.toHex().c_str());
-	auto it = _neighbor_stats.find(neighbor_hash);
-	if (it != _neighbor_stats.end()) {
-		it->second.probe_pending = false;
-		it->second.pending_probe_hash = Bytes();
-		it->second.packets_forwarded = 0;
-		it->second.proofs_received = 0;
-	}
+	NeighborStat* stat = _pending_probe(receipt, neighbor_hash);
+	if (!stat) return;
+	stat->probe_pending = false;
+	stat->pending_probe_hash = Bytes();
+	stat->packets_forwarded = 0;
+	stat->proofs_received = 0;
 	_validate_neighbor(neighbor_hash);
 }
 
@@ -6081,13 +6103,12 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 // likely down. Demote every path going through this neighbor; existing
 // announce-replacement logic will swap them back in when (and if) a
 // fresh announce arrives over a working route.
-/*static*/ void Transport::_neighbor_probe_timed_out(const PacketReceipt& /*receipt*/, const Bytes& neighbor_hash) {
+/*static*/ void Transport::_neighbor_probe_timed_out(const PacketReceipt& receipt, const Bytes& neighbor_hash) {
 	TRACEF("Neighbor probe to %s timed-out", neighbor_hash.toHex().c_str());
-	auto it = _neighbor_stats.find(neighbor_hash);
-	if (it != _neighbor_stats.end()) {
-		it->second.probe_pending = false;
-		it->second.pending_probe_hash = Bytes();
-	}
+	NeighborStat* stat = _pending_probe(receipt, neighbor_hash);
+	if (!stat) return;
+	stat->probe_pending = false;
+	stat->pending_probe_hash = Bytes();
 	_invalidate_neighbor(neighbor_hash);
 	++_probes_failed;
 }
