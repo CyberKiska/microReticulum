@@ -51,6 +51,15 @@
 #define RNS_NEIGHBOR_PATH_REQUEST 0
 #endif
 
+// DIVERGENCE: Opt-in removal of an announce that is held for a path
+// response, when that response is dropped before it was sent. The Python
+// reference keeps it, and sends it after a later path request for the
+// same destination. Off by default; set
+// -DRNS_DROP_ORPHANED_HELD_ANNOUNCES=1 in build_flags to enable it.
+#ifndef RNS_DROP_ORPHANED_HELD_ANNOUNCES
+#define RNS_DROP_ORPHANED_HELD_ANNOUNCES 0
+#endif
+
 #ifndef RNS_QUEUED_ANNOUNCES_MAX
 #define RNS_QUEUED_ANNOUNCES_MAX 20
 #endif

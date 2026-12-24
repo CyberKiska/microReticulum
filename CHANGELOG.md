@@ -5,6 +5,7 @@
 ### Transport
 
 * Added an optional packet-carrying `AnnounceHandler::received_announce(destination_hash, announced_identity, app_data, packet)` overload, giving handlers the receiving interface, hop count and signal quality of the announce. Its default forwards to the existing three-argument callback, so existing handlers are unchanged.
+* Added `RNS_DROP_ORPHANED_HELD_ANNOUNCES` (off by default) to free an announce that is held for a path response when that response is dropped before it was sent (divergence from the Python reference).
 
 # microReticulum v0.5.1
 

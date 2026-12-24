@@ -479,6 +479,7 @@ namespace RNS {
 		static Packet find_announce_packet_from_hash(const Bytes& destination_hash);
 
 		// CBA
+		static size_t drop_announce(const Bytes& destination_hash);
 		static void cull_path_table();
 		static void cull_announce_table();
 

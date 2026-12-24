@@ -689,7 +689,7 @@ TRACEF("announce_destination: %s", announce_destination.hash().toHex().c_str());
 				}
 
 				for (const auto& destination_hash : completed_announces) {
-					_announce_table.erase(destination_hash);
+					drop_announce(destination_hash);
 				}
 
 				_announces_last_checked = OS::time();
@@ -2220,7 +2220,7 @@ TRACEF("path_request_conditions=%u", path_request_conditions);
 							announce_entry._local_rebroadcasts += 1;
 							if (announce_entry._local_rebroadcasts >= LOCAL_REBROADCASTS_MAX) {
 								DEBUGF("Max local rebroadcasts of announce for %s reached, dropping announce from our table", packet.destination_hash().toHex().c_str());
-								_announce_table.erase(packet.destination_hash());
+								drop_announce(packet.destination_hash());
 								announce_erased = true;
 							}
 						}
@@ -2230,7 +2230,7 @@ TRACEF("path_request_conditions=%u", path_request_conditions);
 							double now = OS::time();
 							if (now < announce_entry._timestamp) {
 								DEBUGF("Rebroadcasted announce for %s has been passed on to another node, no further tries needed", packet.destination_hash().toHex().c_str());
-								_announce_table.erase(packet.destination_hash());
+								drop_announce(packet.destination_hash());
 								announce_erased = true;
 							}
 						}
@@ -5740,6 +5740,14 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 	}
 }
 
+// Removes an announce that is not sent (again), returns the number of removed entries
+/*static*/ size_t Transport::drop_announce(const Bytes& destination_hash) {
+#if RNS_DROP_ORPHANED_HELD_ANNOUNCES
+	_held_announces.erase(destination_hash);
+#endif
+	return _announce_table.erase(destination_hash);
+}
+
 /*static*/ void Transport::cull_announce_table() {
 	TRACE("Transport::cull_announce_table()");
 	if (_announce_table.size() > _announce_table_maxsize) {
@@ -5758,7 +5766,7 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 			uint16_t count = 0;
 			for (const auto& [timestamp, destination_hash] : sorted_keys) {
 				TRACEF("Transport::cull_announce_table: Removing destination %s from path table", destination_hash.toHex().c_str());
-				if (_announce_table.erase(destination_hash) < 1) {
+				if (drop_announce(destination_hash) < 1) {
 					WARNINGF("Failed to remove destination %s from path table", destination_hash.toHex().c_str());
 				}
 				++count;
@@ -5779,7 +5787,7 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 			}
 			);
 			if (oldest != _announce_table.end()) {
-				_announce_table.erase(oldest);
+				drop_announce(Bytes(oldest->first));
 			}
 		}
 		catch (const std::exception& e) {

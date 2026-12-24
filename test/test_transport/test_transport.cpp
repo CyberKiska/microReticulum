@@ -624,6 +624,67 @@ void test_receipt_timeout_handler_capture() {
 }
 #endif
 
+#if RNS_DROP_ORPHANED_HELD_ANNOUNCES
+// Receives an announce, and a path request for it before the announce is sent on
+static RNS::Packet hold_announce(RNS::Destination& destination) {
+	RNS::Packet announce = destination.announce({}, false, {RNS::Type::NONE}, {}, false);
+	announce.pack();
+	RNS::Transport::deregister_destination(destination);
+	in_interface.handle_incoming(announce.raw());
+	RNS::Transport::path_request(destination.hash(), false, out_interface);
+	TEST_ASSERT_EQUAL_UINT32(1, RNS::Transport::held_announces().count(destination.hash()));
+	return announce;
+}
+
+// A held announce is dropped together with the announce table entry it waits for
+void test_held_announce_is_dropped_with_its_entry() {
+	initRNS();
+
+	// Newer announces push the entry out of a full table
+	RNS::Destination culled_dest(RNS::Identity(), RNS::Type::Destination::IN,
+		RNS::Type::Destination::SINGLE, "test", "culled");
+	hold_announce(culled_dest);
+	const uint16_t announce_maxsize = RNS::Transport::announce_table_maxsize();
+	RNS::Transport::announce_table_maxsize(1);
+	for (int i = 0; i < 60 && RNS::Transport::announce_table().count(culled_dest.hash()) > 0; i++) {
+		RNS::Destination other_dest(RNS::Identity(), RNS::Type::Destination::IN,
+			RNS::Type::Destination::SINGLE, "test", "other");
+		RNS::Packet other = other_dest.announce({}, false, {RNS::Type::NONE}, {}, false);
+		other.pack();
+		RNS::Transport::deregister_destination(other_dest);
+		in_interface.handle_incoming(other.raw());
+	}
+	RNS::Transport::announce_table_maxsize(announce_maxsize);
+	TEST_ASSERT_EQUAL_UINT32(0, RNS::Transport::announce_table().count(culled_dest.hash()));
+	TEST_ASSERT_EQUAL_UINT32(0, RNS::Transport::held_announces().count(culled_dest.hash()));
+
+	// The next request is answered, and nothing old is sent after it
+	RNS::Transport::path_request(culled_dest.hash(), false, out_interface);
+	TEST_ASSERT_EQUAL_UINT32(1, RNS::Transport::announce_table().count(culled_dest.hash()));
+	TEST_ASSERT_EQUAL_UINT32(0, RNS::Transport::held_announces().count(culled_dest.hash()));
+
+	// Two other nodes repeat the announce first
+	RNS::Destination heard_dest(RNS::Identity(), RNS::Type::Destination::IN,
+		RNS::Type::Destination::SINGLE, "test", "heard");
+	RNS::Packet announce = hold_announce(heard_dest);
+	RNS::Destination out_dest(RNS::Identity::recall(heard_dest.hash()), RNS::Type::Destination::OUT,
+		RNS::Type::Destination::SINGLE, "test", "heard");
+	for (int i = 0; i < RNS::Type::Transport::LOCAL_REBROADCASTS_MAX; i++) {
+		RNS::Packet repeat = RNS::Packet(out_dest, announce.data())
+			.packet_type(RNS::Type::Packet::ANNOUNCE)
+			.transport_type(RNS::Type::Transport::TRANSPORT)
+			.header_type(RNS::Type::Packet::HEADER_2)
+			.transport_id(RNS::Identity().hash())
+			.context_flag(announce.context_flag());
+		repeat.hops(1);
+		repeat.pack();
+		in_interface.handle_incoming(repeat.raw());
+	}
+	TEST_ASSERT_EQUAL_UINT32(0, RNS::Transport::announce_table().count(heard_dest.hash()));
+	TEST_ASSERT_EQUAL_UINT32(0, RNS::Transport::held_announces().count(heard_dest.hash()));
+}
+#endif
+
 // ============================================================================
 // Test runner
 // ============================================================================
@@ -824,6 +885,10 @@ int runUnityTests(void) {
 	RUN_TEST(test_stale_queued_announces_are_dropped);
 	RUN_TEST(test_announce_queue_drains_without_a_bitrate);
 	//RUN_TEST(test_incoming_announce_stress);
+
+#if RNS_DROP_ORPHANED_HELD_ANNOUNCES
+	RUN_TEST(test_held_announce_is_dropped_with_its_entry);
+#endif
 
 #if RNS_NEIGHBOR_PROBING
 	RUN_TEST(test_receipt_timeout_handler_capture);

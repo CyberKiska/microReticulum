@@ -26,6 +26,7 @@ This API is dependent on the following external libraries:
 - `-DRNS_PERSIST_PATHS=0` Used to disable persistence of RNS paths in file system (enabled by default)
 - `-DRNS_PERSIST_KNOWN_DESTINATIONS=0` Used to disable persistence of RNS known destinations in file system (enabled by default)
 - `-DRNS_PERSIST_HASHLIST=0` Used to disable persistence of RNS packet hashlist in file system (enabled by default)
+- `-DRNS_DROP_ORPHANED_HELD_ANNOUNCES=1` Used to free an announce that is held for a path response when that response is dropped before it was sent (disabled by default; the Python reference keeps it and sends it after a later path request)
 - `-DRNS_USE_PROVISIONING` Used to enable the Provisioning subsystem (auto-started from `Reticulum::start()`). Disk persistence within the subsystem is additionally gated on `-DRNS_USE_FS`. Without this flag, none of the provisioning code is linked into the final binary &mdash; see the [Provisioning](#provisioning) section below.
 
 ## Memory Management Build Options
