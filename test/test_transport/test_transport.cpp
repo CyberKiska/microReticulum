@@ -524,6 +524,61 @@ void test_incoming_announce_over_limit() {
 	printf("test_incoming_announce_over_limit: END\n");
 }
 
+// The announce as another transport node repeats it
+static RNS::Bytes repeated_announce(const RNS::Packet& announce, uint8_t hops) {
+	RNS::Bytes raw;
+	raw << (uint8_t)(announce.raw().data()[0] | (RNS::Type::Packet::HEADER_2 << 6) | (RNS::Type::Transport::TRANSPORT << 4));
+	raw << hops;
+	raw << RNS::Cryptography::random(RNS::Type::Reticulum::DESTINATION_LENGTH);
+	raw << announce.raw().mid(2);
+	return raw;
+}
+
+// Receives an announce from a destination this node has not heard before
+static RNS::Packet receive_remote_announce(const char* aspect) {
+	RNS::Destination remote_dest(RNS::Identity(), RNS::Type::Destination::IN,
+		RNS::Type::Destination::SINGLE, "test", aspect);
+	RNS::Packet announce = remote_dest.announce({}, false, {RNS::Type::NONE}, {}, false);
+	announce.pack();
+	RNS::Transport::deregister_destination(remote_dest);
+	in_interface.handle_incoming(announce.raw());
+	return announce;
+}
+
+// Repeats by neighbors do not cancel an announce this node has not sent yet
+void test_heard_repeats_keep_unsent_announce() {
+	initRNS();
+
+	RNS::Packet announce = receive_remote_announce("unsent");
+	for (int i = 0; i < RNS::Type::Transport::LOCAL_REBROADCASTS_MAX; i++) {
+		in_interface.handle_incoming(repeated_announce(announce, 1));
+	}
+
+	const auto& pending = RNS::Transport::announce_table();
+	TEST_ASSERT_EQUAL_UINT32(1, pending.count(announce.destination_hash()));
+	TEST_ASSERT_EQUAL_UINT8(RNS::Type::Transport::LOCAL_REBROADCASTS_MAX, pending.at(announce.destination_hash())._local_rebroadcasts);
+}
+
+// Once this node has sent the announce and the next one has passed it on,
+// there is no second rebroadcast
+void test_passed_on_announce_is_not_sent_again() {
+	initRNS();
+
+	RNS::Packet announce = receive_remote_announce("passed-on");
+	const RNS::Bytes hash = announce.destination_hash();
+	const auto& pending = RNS::Transport::announce_table();
+	TEST_ASSERT_EQUAL_UINT32(1, pending.count(hash));
+	for (int i = 0; i < 30 && pending.count(hash) > 0 && pending.at(hash)._retries == 0; i++) {
+		RNS::Utilities::OS::sleep(0.1);
+		RNS::Transport::jobs();
+	}
+	TEST_ASSERT_EQUAL_UINT32(1, pending.count(hash));
+	TEST_ASSERT_EQUAL_UINT8(1, pending.at(hash)._retries);
+
+	in_interface.handle_incoming(repeated_announce(announce, 2));
+	TEST_ASSERT_EQUAL_UINT32(0, pending.count(hash));
+}
+
 void test_incoming_announce_stress() {
 
 	printf("test_incoming_announce_stress: BEGIN\n");
@@ -817,6 +872,8 @@ int runUnityTests(void) {
 */
 	RUN_TEST(test_prioritize_interfaces);
 	RUN_TEST(test_incoming_announce_over_limit);
+	RUN_TEST(test_heard_repeats_keep_unsent_announce);
+	RUN_TEST(test_passed_on_announce_is_not_sent_again);
 
 	// Announce queue
 	RUN_TEST(test_announce_queue_sends_fewest_hops_first);

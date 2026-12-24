@@ -2218,7 +2218,7 @@ TRACEF("path_request_conditions=%u", path_request_conditions);
 						if ((packet.hops() - 1) == announce_entry._hops) {
 							DEBUGF("Heard a local rebroadcast of announce for %s", packet.destination_hash().toHex().c_str());
 							announce_entry._local_rebroadcasts += 1;
-							if (announce_entry._local_rebroadcasts >= LOCAL_REBROADCASTS_MAX) {
+							if (announce_entry._retries > 0 && announce_entry._local_rebroadcasts >= LOCAL_REBROADCASTS_MAX) {
 								DEBUGF("Max local rebroadcasts of announce for %s reached, dropping announce from our table", packet.destination_hash().toHex().c_str());
 								_announce_table.erase(packet.destination_hash());
 								announce_erased = true;
@@ -2228,7 +2228,7 @@ TRACEF("path_request_conditions=%u", path_request_conditions);
 						// CBA Checking announce_erased so we don't access announce_entry if it's already been freed!
 						if (!announce_erased && (packet.hops() - 1) == (announce_entry._hops + 1) && announce_entry._retries > 0) {
 							double now = OS::time();
-							if (now < announce_entry._timestamp) {
+							if (now < announce_entry._retransmit_timeout) {
 								DEBUGF("Rebroadcasted announce for %s has been passed on to another node, no further tries needed", packet.destination_hash().toHex().c_str());
 								_announce_table.erase(packet.destination_hash());
 								announce_erased = true;
