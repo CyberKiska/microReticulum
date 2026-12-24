@@ -790,6 +790,98 @@ void test_announce_queue_drains_without_a_bitrate() {
 	printf("test_announce_queue_drains_without_a_bitrate: END\n");
 }
 
+// Sees the announces for one destination only, others may still be in flight
+class PathPeer : public QueueInterface {
+public:
+	PathPeer(const RNS::Bytes& target, const char* name = "PathPeer") : QueueInterface(1000000, 1.0f, name), _target(target) {}
+	virtual bool send_outgoing(const RNS::Bytes& data) {
+		RNS::Packet packet(RNS::Destination(RNS::Type::NONE), data);
+		if (packet.unpack() && packet.destination_hash() == _target) {
+			_context = packet.context();
+			return QueueInterface::send_outgoing(data);
+		}
+		return true;
+	}
+	RNS::Type::Packet::context_types _context = RNS::Type::Packet::CONTEXT_NONE;
+private:
+	const RNS::Bytes _target;
+};
+
+// Receives an announce that then waits for its rebroadcast
+static RNS::Bytes receive_pending_announce() {
+	RNS::Destination remote_dest(RNS::Identity(), RNS::Type::Destination::IN,
+		RNS::Type::Destination::SINGLE, "test", "pending");
+	RNS::Packet announce = remote_dest.announce({}, false, {RNS::Type::NONE}, {}, false);
+	announce.pack();
+	RNS::Transport::deregister_destination(remote_dest);
+	in_interface.handle_incoming(announce.raw());
+	return remote_dest.hash();
+}
+
+// A peer may request a path while the announce for it still waits for its
+// rebroadcast. The peer gets a path response, and the announce then keeps its
+// original turn.
+void test_path_request_during_pending_announce() {
+	initRNS();
+
+	const RNS::Bytes hash = receive_pending_announce();
+	const auto& pending = RNS::Transport::announce_table();
+	const auto& held = RNS::Transport::held_announces();
+	TEST_ASSERT_EQUAL_UINT32(1, pending.count(hash));
+	const double due = pending.at(hash)._retransmit_timeout;
+
+	PathPeer* impl = new PathPeer(hash);
+	RNS::Interface peer(impl);
+	peer.mode(RNS::Type::Interface::MODE_GATEWAY);
+	RNS::Transport::register_interface(peer);
+
+	RNS::Transport::path_request(hash, false, peer);
+	TEST_ASSERT_TRUE(pending.at(hash)._block_rebroadcasts);
+	TEST_ASSERT_EQUAL_UINT32(1, held.count(hash));
+	TEST_ASSERT_FALSE(held.at(hash)._block_rebroadcasts);
+
+	for (int i = 0; i < 40 && held.count(hash) > 0; i++) {
+		RNS::Utilities::OS::sleep(0.1);
+		RNS::Transport::jobs();
+	}
+	RNS::Transport::deregister_interface(peer);
+
+	TEST_ASSERT_EQUAL_UINT32(1, impl->_sent);
+	TEST_ASSERT_EQUAL(RNS::Type::Packet::PATH_RESPONSE, impl->_context);
+	TEST_ASSERT_EQUAL_UINT32(0, held.count(hash));
+	TEST_ASSERT_EQUAL_UINT32(1, pending.count(hash));
+	TEST_ASSERT_FALSE(pending.at(hash)._block_rebroadcasts);
+	TEST_ASSERT_TRUE(pending.at(hash)._retransmit_timeout == due);
+}
+
+// As in Transport.py, a second request holds the first response until its own
+// is sent, so peers on two interfaces both get one.
+void test_path_requests_from_two_interfaces() {
+	initRNS();
+
+	const RNS::Bytes hash = receive_pending_announce();
+	PathPeer* first = new PathPeer(hash, "FirstPeer");
+	PathPeer* second = new PathPeer(hash, "SecondPeer");
+	RNS::Interface first_peer(first), second_peer(second);
+	for (RNS::Interface* peer : {&first_peer, &second_peer}) {
+		peer->mode(RNS::Type::Interface::MODE_ACCESS_POINT);	// gets no ordinary announces
+		RNS::Transport::register_interface(*peer);
+		RNS::Transport::path_request(hash, false, *peer);
+	}
+
+	for (int i = 0; i < 40 && first->_sent + second->_sent < 2; i++) {
+		RNS::Utilities::OS::sleep(0.1);
+		RNS::Transport::jobs();
+	}
+	RNS::Transport::deregister_interface(first_peer);
+	RNS::Transport::deregister_interface(second_peer);
+
+	TEST_ASSERT_EQUAL_UINT32(1, first->_sent);
+	TEST_ASSERT_EQUAL(RNS::Type::Packet::PATH_RESPONSE, first->_context);
+	TEST_ASSERT_EQUAL_UINT32(1, second->_sent);
+	TEST_ASSERT_EQUAL(RNS::Type::Packet::PATH_RESPONSE, second->_context);
+}
+
 int runUnityTests(void) {
 	UNITY_BEGIN();
 
@@ -828,6 +920,9 @@ int runUnityTests(void) {
 #if RNS_NEIGHBOR_PROBING
 	RUN_TEST(test_receipt_timeout_handler_capture);
 #endif
+
+	RUN_TEST(test_path_request_during_pending_announce);
+	RUN_TEST(test_path_requests_from_two_interfaces);
 
 	return UNITY_END();
 }

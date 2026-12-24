@@ -481,6 +481,7 @@ namespace RNS {
 		// CBA
 		static void cull_path_table();
 		static void cull_announce_table();
+		static void release_held_announce(const Bytes& destination_hash);
 
 		// CBA Test identity prv access
 		static void set_identity_prv(const Bytes& prv_bytes);

@@ -601,6 +601,7 @@ DestinationEntry empty_destination_entry;
 			// Process announces needing retransmission
 			if (OS::time() > (_announces_last_checked + _announces_check_interval)) {
 				std::vector<Bytes> completed_announces;
+				std::vector<Bytes> released_announces;
 				for (auto& [destination_hash, announce_entry] : _announce_table) {
 					if (announce_entry._retries > 0 && announce_entry._retries >= Type::Transport::LOCAL_REBROADCASTS_MAX) {
 						TRACEF("Completed announce processing for %s, local rebroadcast limit reached", destination_hash.toHex().c_str());
@@ -668,20 +669,9 @@ TRACEF("announce_destination: %s", announce_destination.hash().toHex().c_str());
 								// is temporarily held, and then reinserted when the path
 								// request has been served to the peer.
 								//p if destination_hash in Transport.held_announces:
-								auto iter =_held_announces.find(destination_hash);
-								if (iter != _held_announces.end()) {
-									//p held_entry = Transport.held_announces.pop(destination_hash)
-									auto held_entry = (*iter).second;
-									_held_announces.erase(iter);
-									//p Transport.announce_table[destination_hash] = held_entry
-									//_announce_table[destination_hash] = held_entry;
-									//_announce_table.insert_or_assign({destination_hash, held_entry});
-									_announce_table.erase(destination_hash);
-									// CBA ACCUMULATES
-									_announce_table.insert({destination_hash, held_entry});
-									DEBUG("Reinserting held announce into table");
-									// CBA IMMEDIATE CULL
-									cull_announce_table();
+								if (_held_announces.count(destination_hash) > 0) {
+									// Reinserted below, since modifying of collection while iterating is forbidden
+									released_announces.push_back(destination_hash);
 								}
 							}
 						}
@@ -690,6 +680,11 @@ TRACEF("announce_destination: %s", announce_destination.hash().toHex().c_str());
 
 				for (const auto& destination_hash : completed_announces) {
 					_announce_table.erase(destination_hash);
+				}
+
+				for (const auto& destination_hash : released_announces) {
+					DEBUG("Reinserting held announce into table");
+					release_held_announce(destination_hash);
 				}
 
 				_announces_last_checked = OS::time();
@@ -4464,8 +4459,10 @@ TRACEF("announce_packet hops: %u", announce_packet.hops());
 				auto announce_iter = _announce_table.find(announce_packet.destination_hash());
 				if (announce_iter != _announce_table.end()) {
 					AnnounceEntry& held_entry = (*announce_iter).second;
+					_held_announces.erase(announce_packet.destination_hash());
 					// CBA ACCUMULATES
 					_held_announces.insert({announce_packet.destination_hash(), held_entry});
+					_announce_table.erase(announce_iter);
 				}
 
 /*
@@ -4521,6 +4518,7 @@ TRACEF("announce_packet hops: %u", announce_packet.hops());
 						imm_packet.hops(announce_hops);
 						imm_packet.send();
 						_announce_table.erase(announce_packet.destination_hash());
+						release_held_announce(announce_packet.destination_hash());
 					}
 				}
 #endif
@@ -5785,6 +5783,17 @@ TRACEF("Transport::write_path_table: buffer size %lu bytes", Persistence::_buffe
 		catch (const std::exception& e) {
 			ERRORF("cull_announce_table: exception: %s", e.what());
 		}
+	}
+}
+
+// Puts the announce that was held for a path response back in its turn
+/*static*/ void Transport::release_held_announce(const Bytes& destination_hash) {
+	//p Transport.announce_table[destination_hash] = Transport.held_announces.pop(destination_hash)
+	auto iter = _held_announces.find(destination_hash);
+	if (iter != _held_announces.end()) {
+		_announce_table.erase(destination_hash);
+		_announce_table.insert(*iter);
+		_held_announces.erase(iter);
 	}
 }
 
